@@ -4,6 +4,7 @@ import json
 import math
 import os
 import random
+import random as _hb_random
 
 from PIL import Image, ImageDraw, ImageFont
 from datetime import datetime
@@ -1395,6 +1396,92 @@ async def setorder(ctx, *members: discord.Member):
         "✅ 担当順を更新しました！\n\n"
         f"{order_text}"
     )
+
+HB_FILE = "hitblow.json"
+hb_games = {}  # user_id -> {"answer": [d1, d2, d3, d4], "tries": int}
+
+
+def hb_load_scores():
+    try:
+        with open(HB_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def hb_save_scores(scores):
+    with open(HB_FILE, "w", encoding="utf-8") as f:
+        json.dump(scores, f, ensure_ascii=False, indent=2)
+
+
+@bot2.command(name="hitblow")
+async def hitblow(ctx):
+    uid = ctx.author.id
+    digits = _hb_random.sample(range(10), 4)
+    hb_games[uid] = {"answer": digits, "tries": 0}
+    await ctx.send(
+        f"{ctx.author.mention} ヒット＆ブロー開始！\n"
+        "0〜9の数字を4つ（重複なし）当ててね。予想は `!guess 1234` の形で送って。\n"
+        "やめるときは `!giveup`、ベスト手数ランキングは `!hitblow_ranking`"
+    )
+
+
+@bot2.command(name="guess")
+async def guess(ctx, num: str = None):
+    uid = ctx.author.id
+    game = hb_games.get(uid)
+    if game is None:
+        await ctx.send("まだ始まってないよ。`!hitblow` で開始してね")
+        return
+    if num is None or len(num) != 4 or not num.isdigit() or len(set(num)) != 4:
+        await ctx.send("4桁の数字（0〜9、重複なし）で予想してね。例：`!guess 1234`")
+        return
+    guess_digits = [int(c) for c in num]
+    answer = game["answer"]
+    game["tries"] += 1
+    hit = sum(1 for a, g in zip(answer, guess_digits) if a == g)
+    blow = sum(1 for g in guess_digits if g in answer) - hit
+    if hit == 4:
+        tries = game["tries"]
+        del hb_games[uid]
+        scores = hb_load_scores()
+        key = str(uid)
+        best = scores.get(key, {}).get("best")
+        msg = f"🎉 正解！答えは {''.join(map(str, answer))}。{tries}手で当てたよ！"
+        if best is None:
+            scores[key] = {"name": ctx.author.display_name, "best": tries}
+            hb_save_scores(scores)
+            msg += "\n🏆 初記録を保存したよ！"
+        elif tries < best:
+            scores[key] = {"name": ctx.author.display_name, "best": tries}
+            hb_save_scores(scores)
+            msg += f"\n🏆 自己ベスト更新！（これまでのベストは {best}手）"
+        await ctx.send(msg)
+    else:
+        await ctx.send(f"{num} → {hit}ヒット {blow}ブロー（{game['tries']}手目）")
+
+
+@bot2.command(name="giveup")
+async def giveup(ctx):
+    game = hb_games.pop(ctx.author.id, None)
+    if game is None:
+        await ctx.send("進行中のゲームはないよ")
+    else:
+        await ctx.send(f"答えは {''.join(map(str, game['answer']))} でした。また挑戦してね")
+
+
+@bot2.command(name="hitblow_ranking")
+async def hitblow_ranking(ctx):
+    scores = hb_load_scores()
+    if not scores:
+        await ctx.send("まだ記録がないよ")
+        return
+    ranking = sorted(scores.values(), key=lambda s: s["best"])
+    lines = ["🏆 ヒット＆ブロー ベスト手数ランキング"]
+    for i, s in enumerate(ranking[:10], 1):
+        lines.append(f"{i}位：{s['name']} — {s['best']}手")
+    await ctx.send("\n".join(lines))
+
 
 @bot2.event
 async def on_message(message):
