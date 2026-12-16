@@ -1564,8 +1564,8 @@ def load_survivors():
 async def survivor(ctx):
     by_role = load_survivors()
     everyone = [name for names in by_role.values() for name in names]
-    picks = random.choices(everyone, 4)
-    await ctx.send("ランダム編成：" + "、".join(picks))
+    picks = random.choices(everyone, k=4)
+    await ctx.send("マルチ編成：" + "、".join(picks))
 
 @bot2.command()
 async def party(ctx):
