@@ -1542,6 +1542,15 @@ if not TOKEN:
 if not TOKEN2:
     raise RuntimeError("DISCORD_TOKEN2 が設定されていません")
 
+def load_survivors():
+    path = os.path.join(os.path.dirname(__file__), "survivors.txt")
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
+
+@bot.command2()
+async def survivor(ctx):
+    picks = random.sample(load_survivors(), 4)
+    await ctx.send("編成：" + "、".join(picks))
 
 async def main():
     async with bot, bot2:
