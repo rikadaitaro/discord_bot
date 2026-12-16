@@ -1547,7 +1547,7 @@ def load_survivors():
     with open(path, encoding="utf-8") as f:
         return [line.strip() for line in f if line.strip()]
 
-@bot.command2()
+@bot2.command()
 async def survivor(ctx):
     picks = random.sample(load_survivors(), 4)
     await ctx.send("編成：" + "、".join(picks))
