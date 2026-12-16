@@ -1542,15 +1542,36 @@ if not TOKEN:
 if not TOKEN2:
     raise RuntimeError("DISCORD_TOKEN2 が設定されていません")
 
+import random
+import os
+from collections import defaultdict
+
+ROLES = ["粘着", "救助", "解読", "牽制"]
+
 def load_survivors():
     path = os.path.join(os.path.dirname(__file__), "survivors.txt")
+    by_role = defaultdict(list)
     with open(path, encoding="utf-8") as f:
-        return [line.strip() for line in f if line.strip()]
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            name, role = line.split(",")
+            by_role[role.strip()].append(name.strip())
+    return by_role
 
 @bot2.command()
 async def survivor(ctx):
-    picks = random.sample(load_survivors(), 4)
-    await ctx.send("編成：" + "、".join(picks))
+    by_role = load_survivors()
+    everyone = [name for names in by_role.values() for name in names]
+    picks = random.sample(everyone, 4)
+    await ctx.send("ランダム編成：" + "、".join(picks))
+
+@bot2.command()
+async def party(ctx):
+    by_role = load_survivors()
+    picks = [f"{role}：{random.choice(by_role[role])}" for role in ROLES]
+    await ctx.send("ランクマ編成\n" + "\n".join(picks))
 
 async def main():
     async with bot, bot2:
