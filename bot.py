@@ -1560,6 +1560,194 @@ def load_survivors():
             by_role[role.strip()].append(name.strip())
     return by_role
 
+_MATCH_DIR = _os.path.dirname(_os.path.abspath(__file__))
+_match_sessions = {}  # チャンネルID -> セッション辞書
+# 解放通知・クールタイム終了通知・「使った」ボタンが不要な特質
+_NO_COOLDOWN_TRAITS = {"リッスン", "監視者", "異常"}
+
+
+def _load_maps():
+    path = _os.path.join(_MATCH_DIR, "maps.txt")
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+def _load_traits():
+    # 戻り値: [(特質名, 解放までの秒数, クールタイム秒数), ...]
+    path = _os.path.join(_MATCH_DIR, "traits.txt")
+    traits = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            name, unlock, cooldown = line.split(",")
+            traits.append((name.strip(), int(unlock), int(cooldown)))
+    return traits
+
+
+def _cancel_tasks(session):
+    for task in session["tasks"]:
+        task.cancel()
+    session["tasks"] = []
+
+
+async def _cooldown_timer(channel, session):
+    # クールタイム終了を伝えて、「ハンターが特質を使った」ボタンを出す
+    name, _unlock, cooldown = session["trait"]
+    await asyncio.sleep(cooldown)
+    if _match_sessions.get(channel.id) is not session:
+        return
+    view = _TraitUsedView(channel, session)
+    await channel.send(f"特質「{name}」のクールタイム終了", view=view)
+
+
+async def _unlock_notifier(channel, session, traits):
+    # 解放時刻ごとにまとめて通知する。最初の通知に特質選択ボタンを付ける
+    by_time = {}
+    for name, unlock, _cooldown in traits:
+        if name in _NO_COOLDOWN_TRAITS:
+            continue  # リッスン・監視者・異常は解放通知も出さない
+        by_time.setdefault(unlock, []).append(name)
+    elapsed = 0
+    first = True
+    for unlock in sorted(by_time):
+        await asyncio.sleep(unlock - elapsed)
+        elapsed = unlock
+        if _match_sessions.get(channel.id) is not session or session["trait"]:
+            return
+        names = "、".join(by_time[unlock])
+        text = f"{unlock}秒経過：特質「{names}」解放"
+        if first:
+            first = False
+            view = _TraitSelectView(channel, session, traits)
+            await channel.send(text + "\nハンターが特質を使ったら選択", view=view)
+        else:
+            await channel.send(text)
+
+
+class _TraitUsedView(_discord.ui.View):
+    def __init__(self, channel, session):
+        super().__init__(timeout=None)
+        self.channel = channel
+        self.session = session
+
+    @_discord.ui.button(label="ハンターが特質を使った", style=_discord.ButtonStyle.danger)
+    async def used_button(self, interaction, button):
+        if _match_sessions.get(self.channel.id) is not self.session:
+            await interaction.response.send_message("この試合は終了済み", ephemeral=True)
+            return
+        name, _unlock, cooldown = self.session["trait"]
+        await interaction.response.edit_message(
+            content=f"ハンターが特質「{name}」を使った。クールタイム終了は{cooldown}秒後",
+            view=None)
+        task = asyncio.create_task(_cooldown_timer(self.channel, self.session))
+        self.session["tasks"].append(task)
+
+
+class _TraitSelectView(_discord.ui.View):
+    def __init__(self, channel, session, traits):
+        super().__init__(timeout=None)
+        self.channel = channel
+        self.session = session
+        for trait in traits:
+            button = _discord.ui.Button(label=trait[0], style=_discord.ButtonStyle.primary)
+            button.callback = self._make_callback(trait)
+            self.add_item(button)
+
+    def _make_callback(self, trait):
+        async def callback(interaction):
+            if _match_sessions.get(self.channel.id) is not self.session:
+                await interaction.response.send_message("この試合は終了済み", ephemeral=True)
+                return
+            if self.session["trait"]:
+                await interaction.response.send_message("特質は選択済み", ephemeral=True)
+                return
+            self.session["trait"] = trait
+            name, _unlock, cooldown = trait
+            if name in _NO_COOLDOWN_TRAITS:
+                await interaction.response.edit_message(
+                    content=f"ハンターの特質は「{name}」（クールタイム通知なし）",
+                    view=None)
+                return
+            await interaction.response.edit_message(
+                content=f"ハンターの特質は「{name}」。クールタイム終了は{cooldown}秒後",
+                view=None)
+            task = asyncio.create_task(_cooldown_timer(self.channel, self.session))
+            self.session["tasks"].append(task)
+        return callback
+
+
+class _MatchStartView(_discord.ui.View):
+    def __init__(self, channel, session, traits):
+        super().__init__(timeout=None)
+        self.channel = channel
+        self.session = session
+        self.traits = traits
+
+    @_discord.ui.button(label="試合開始", style=_discord.ButtonStyle.success)
+    async def start_button(self, interaction, button):
+        if _match_sessions.get(self.channel.id) is not self.session:
+            await interaction.response.send_message("この試合は終了済み", ephemeral=True)
+            return
+        await interaction.response.edit_message(
+            content=f"試合開始！ マップ：{self.session['map']}",
+            view=None)
+        task = asyncio.create_task(
+            _unlock_notifier(self.channel, self.session, self.traits))
+        self.session["tasks"].append(task)
+
+
+class _MapSelectView(_discord.ui.View):
+    def __init__(self, channel, session, maps, traits):
+        super().__init__(timeout=None)
+        self.channel = channel
+        self.session = session
+        self.traits = traits
+        for map_name in maps[:25]:  # ボタンは最大25個
+            button = _discord.ui.Button(label=map_name, style=_discord.ButtonStyle.secondary)
+            button.callback = self._make_callback(map_name)
+            self.add_item(button)
+
+    def _make_callback(self, map_name):
+        async def callback(interaction):
+            if _match_sessions.get(self.channel.id) is not self.session:
+                await interaction.response.send_message("この試合は終了済み", ephemeral=True)
+                return
+            self.session["map"] = map_name
+            view = _MatchStartView(self.channel, self.session, self.traits)
+            await interaction.response.edit_message(
+                content=f"マップ：{map_name}\n試合開始時にボタンを押す",
+                view=view)
+        return callback
+
+
+@bot2.command(name="start")
+async def match_start_command(ctx):
+    if ctx.channel.id in _match_sessions:
+        await ctx.send("試合モード中。終了は !finish")
+        return
+    try:
+        maps = _load_maps()
+        traits = _load_traits()
+    except (OSError, ValueError) as e:
+        await ctx.send(f"maps.txt / traits.txt が読み込めなかった: {e}")
+        return
+    session = {"map": None, "trait": None, "tasks": []}
+    _match_sessions[ctx.channel.id] = session
+    view = _MapSelectView(ctx.channel, session, maps, traits)
+    await ctx.send("マップ選択", view=view)
+
+
+@bot2.command(name="finish")
+async def match_finish_command(ctx):
+    session = _match_sessions.pop(ctx.channel.id, None)
+    if session is None:
+        await ctx.send("試合モード中ではない")
+        return
+    _cancel_tasks(session)
+    await ctx.send("試合モード終了")
+
 @bot2.command()
 async def survivor(ctx):
     by_role = load_survivors()
