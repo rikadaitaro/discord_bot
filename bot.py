@@ -1722,7 +1722,7 @@ class _MapSelectView(discord.ui.View):
         return callback
 
 
-@bot.command(name="start")
+@bot2.command(name="start")
 async def match_start_command(ctx):
     if ctx.channel.id in _match_sessions:
         await ctx.send("試合モード中。終了は !finish")
@@ -1739,7 +1739,7 @@ async def match_start_command(ctx):
     await ctx.send("マップ選択", view=view)
 
 
-@bot.command(name="finish")
+@bot2.command(name="finish")
 async def match_finish_command(ctx):
     session = _match_sessions.pop(ctx.channel.id, None)
     if session is None:
