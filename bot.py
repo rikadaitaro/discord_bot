@@ -1560,21 +1560,21 @@ def load_survivors():
             by_role[role.strip()].append(name.strip())
     return by_role
 
-_MATCH_DIR = _os.path.dirname(_os.path.abspath(__file__))
+_MATCH_DIR = os.path.dirname(os.path.abspath(__file__))
 _match_sessions = {}  # チャンネルID -> セッション辞書
 # 解放通知・クールタイム終了通知・「使った」ボタンが不要な特質
 _NO_COOLDOWN_TRAITS = {"リッスン", "監視者", "異常"}
 
 
 def _load_maps():
-    path = _os.path.join(_MATCH_DIR, "maps.txt")
+    path = os.path.join(_MATCH_DIR, "maps.txt")
     with open(path, encoding="utf-8") as f:
         return [line.strip() for line in f if line.strip()]
 
 
 def _load_traits():
     # 戻り値: [(特質名, 解放までの秒数, クールタイム秒数), ...]
-    path = _os.path.join(_MATCH_DIR, "traits.txt")
+    path = os.path.join(_MATCH_DIR, "traits.txt")
     traits = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -1626,13 +1626,13 @@ async def _unlock_notifier(channel, session, traits):
             await channel.send(text)
 
 
-class _TraitUsedView(_discord.ui.View):
+class _TraitUsedView(discord.ui.View):
     def __init__(self, channel, session):
         super().__init__(timeout=None)
         self.channel = channel
         self.session = session
 
-    @_discord.ui.button(label="ハンターが特質を使った", style=_discord.ButtonStyle.danger)
+    @discord.ui.button(label="ハンターが特質を使った", style=discord.ButtonStyle.danger)
     async def used_button(self, interaction, button):
         if _match_sessions.get(self.channel.id) is not self.session:
             await interaction.response.send_message("この試合は終了済み", ephemeral=True)
@@ -1645,13 +1645,13 @@ class _TraitUsedView(_discord.ui.View):
         self.session["tasks"].append(task)
 
 
-class _TraitSelectView(_discord.ui.View):
+class _TraitSelectView(discord.ui.View):
     def __init__(self, channel, session, traits):
         super().__init__(timeout=None)
         self.channel = channel
         self.session = session
         for trait in traits:
-            button = _discord.ui.Button(label=trait[0], style=_discord.ButtonStyle.primary)
+            button = discord.ui.Button(label=trait[0], style=discord.ButtonStyle.primary)
             button.callback = self._make_callback(trait)
             self.add_item(button)
 
@@ -1678,14 +1678,14 @@ class _TraitSelectView(_discord.ui.View):
         return callback
 
 
-class _MatchStartView(_discord.ui.View):
+class _MatchStartView(discord.ui.View):
     def __init__(self, channel, session, traits):
         super().__init__(timeout=None)
         self.channel = channel
         self.session = session
         self.traits = traits
 
-    @_discord.ui.button(label="試合開始", style=_discord.ButtonStyle.success)
+    @discord.ui.button(label="試合開始", style=discord.ButtonStyle.success)
     async def start_button(self, interaction, button):
         if _match_sessions.get(self.channel.id) is not self.session:
             await interaction.response.send_message("この試合は終了済み", ephemeral=True)
@@ -1698,14 +1698,14 @@ class _MatchStartView(_discord.ui.View):
         self.session["tasks"].append(task)
 
 
-class _MapSelectView(_discord.ui.View):
+class _MapSelectView(discord.ui.View):
     def __init__(self, channel, session, maps, traits):
         super().__init__(timeout=None)
         self.channel = channel
         self.session = session
         self.traits = traits
         for map_name in maps[:25]:  # ボタンは最大25個
-            button = _discord.ui.Button(label=map_name, style=_discord.ButtonStyle.secondary)
+            button = discord.ui.Button(label=map_name, style=discord.ButtonStyle.secondary)
             button.callback = self._make_callback(map_name)
             self.add_item(button)
 
@@ -1722,7 +1722,7 @@ class _MapSelectView(_discord.ui.View):
         return callback
 
 
-@bot2.command(name="start")
+@bot.command(name="start")
 async def match_start_command(ctx):
     if ctx.channel.id in _match_sessions:
         await ctx.send("試合モード中。終了は !finish")
@@ -1739,7 +1739,7 @@ async def match_start_command(ctx):
     await ctx.send("マップ選択", view=view)
 
 
-@bot2.command(name="finish")
+@bot.command(name="finish")
 async def match_finish_command(ctx):
     session = _match_sessions.pop(ctx.channel.id, None)
     if session is None:
