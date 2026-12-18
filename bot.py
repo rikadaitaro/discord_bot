@@ -1483,20 +1483,154 @@ async def hitblow_ranking(ctx):
     await ctx.send("\n".join(lines))
 
 
+# ===== bot2 品性値システム追加分 =====
+# bot.py の「if not TOKEN:」の直前に貼る。
+# hinsei_words.txt（暴言）と praise_words.txt（褒め言葉）を bot.py と同じフォルダに置く。
+# 暴言ワードを含む発言で品性値が5下がり、褒め言葉で5上がる（初期値100、最小0、最大100）。
+# 既に100の人は褒め言葉でも変化なし、メッセージもなし。
+# 品性値は hinsei.json に保存される。
+# !hinsei で自分の品性値、!hinsei @相手 で相手の品性値を確認できる。
+# 注意: これは「すぎ」反応と統合済みの版。既存の bot2 on_message をこれに置き換えること。
+
+import datetime as _datetime
+
+_HINSEI_DIR = os.path.dirname(os.path.abspath(__file__))
+_HINSEI_FILE = os.path.join(_HINSEI_DIR, "hinsei.json")
+_HINSEI_WORDS_FILE = os.path.join(_HINSEI_DIR, "hinsei_words.txt")
+_PRAISE_WORDS_FILE = os.path.join(_HINSEI_DIR, "praise_words.txt")
+
+
+def _load_words(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+    except OSError:
+        return []
+
+
+def _load_hinsei_words():
+    return _load_words(_HINSEI_WORDS_FILE)
+
+
+def _load_praise_words():
+    return _load_words(_PRAISE_WORDS_FILE)
+
+
+def _load_hinsei():
+    try:
+        with open(_HINSEI_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_hinsei(data):
+    with open(_HINSEI_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def _hinsei_key(guild_id, user_id):
+    return f"{guild_id or 0}:{user_id}"
+
+
+def _get_hinsei(data, guild_id, user_id):
+    return data.get(_hinsei_key(guild_id, user_id), 100)
+
+
+
+async def _hinsei_punish(message):
+    # 品性値0: 10秒の発言禁止（タイムアウト）にして、その後10に回復する
+    member = message.author
+    try:
+        until = discord.utils.utcnow() + _datetime.timedelta(seconds=10)
+        await member.timeout(until, reason="品性値が0になったため")
+        await message.channel.send(
+            f"{member.display_name}は品性値が0になったため、10秒間発言禁止")
+    except Exception:
+        await message.channel.send(
+            f"{member.display_name}の品性値は0（発言禁止は権限不足で実行できず）")
+    await asyncio.sleep(10)
+    data = _load_hinsei()
+    guild_id = message.guild.id if message.guild else None
+    key = _hinsei_key(guild_id, member.id)
+    if data.get(key, 100) == 0:
+        data[key] = 10
+        _save_hinsei(data)
+        await message.channel.send(f"{member.display_name}の品性値が10に回復")
+
+
 @bot2.event
 async def on_message(message):
     if message.author.bot:
         return
 
-    text = message.content.strip()
+    # コマンドには反応しない
+    if message.content.startswith("!"):
+        await bot2.process_commands(message)
+        return
 
-    # コマンドには「すぎ」反応をしない
-    if not text.startswith("!") and "すぎ" in text:
+    # 品性値チェック
+    words = _load_hinsei_words()
+    found = []
+    for word in words:
+        if word in message.content and word not in found:
+            found.append(word)
+    if found:
+        data = _load_hinsei()
+        guild_id = message.guild.id if message.guild else None
+        before = _get_hinsei(data, guild_id, message.author.id)
+        after = max(0, before - 5)
+        data[_hinsei_key(guild_id, message.author.id)] = after
+        _save_hinsei(data)
+        quoted = "，".join(f'"{word}"' for word in found)
+        await message.channel.send(
+            f"暴言を確認しました：{message.author.display_name}，{quoted}\n"
+            f"品性値が下がります　{before}→{after}")
+        if after == 0:
+            asyncio.create_task(_hinsei_punish(message))
+
+    # 褒め言葉チェック（既に100なら変化なし、メッセージもなし）
+    praise_found = []
+    for word in _load_praise_words():
+        if word in message.content and word not in praise_found:
+            praise_found.append(word)
+    if praise_found:
+        data = _load_hinsei()
+        guild_id = message.guild.id if message.guild else None
+        before = _get_hinsei(data, guild_id, message.author.id)
+        if before < 100:
+            after = min(100, before + 5)
+            data[_hinsei_key(guild_id, message.author.id)] = after
+            _save_hinsei(data)
+            quoted = "，".join(f'"{word}"' for word in praise_found)
+            await message.channel.send(
+                f"褒め言葉を確認しました：{message.author.display_name}，{quoted}\n"
+                f"品性値が上がります　{before}→{after}")
+
+    # 「すぎ」反応
+    text = message.content
+    if "すぎ" in text:
         before = text.split("すぎ")[0].strip()
-        if before and len(before) <= 20:
+        if before:
+            await message.channel.send(f"お前{before}スギ")
+    elif "過ぎ" in text:
+        before = text.split("過ぎ")[0].strip()
+        if before:
             await message.channel.send(f"お前{before}スギ")
 
     await bot2.process_commands(message)
+
+
+@bot2.command(name="hinsei")
+async def hinsei_command(ctx, member=None):
+    # !hinsei で自分、!hinsei @相手 で相手の品性値を表示
+    target = ctx.author
+    if ctx.message.mentions:
+        target = ctx.message.mentions[0]
+    data = _load_hinsei()
+    guild_id = ctx.guild.id if ctx.guild else None
+    value = _get_hinsei(data, guild_id, target.id)
+    await ctx.send(f"{target.display_name}の品性値：{value}")
 
 @bot.command(name="order")
 async def show_order(ctx):
