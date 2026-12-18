@@ -1492,71 +1492,98 @@ async def hitblow_ranking(ctx):
 # !hinsei で自分の品性値、!hinsei @相手 で相手の品性値を確認できる。
 # 注意: これは「すぎ」反応と統合済みの版。既存の bot2 on_message をこれに置き換えること。
 
-import datetime as _datetime
+# ===== bot2 on_message 置き換え版（通報・引用除外対応） =====
+# 今のコードの on_message だけをこのブロックに置き換える。
+# （_load_hinsei_words / _load_praise_words / _hinsei_punish は今のまま使う）
+# ・「@相手が「雑魚」って言ってました」と普通に書くだけで通報になる（!report不要）
+#   「」の中の言葉で判断し、暴言なら相手-5、褒め言葉なら相手+5
+# ・自分の発言の判定では「」の中身を除外する（引用した暴言で自分が下がらない）
+# ・通報は1人60秒に1回まで。自分とbotは通報できない
 
-_HINSEI_DIR = os.path.dirname(os.path.abspath(__file__))
-_HINSEI_FILE = os.path.join(_HINSEI_DIR, "hinsei.json")
-_HINSEI_WORDS_FILE = os.path.join(_HINSEI_DIR, "hinsei_words.txt")
-_PRAISE_WORDS_FILE = os.path.join(_HINSEI_DIR, "praise_words.txt")
+import re
 
-
-def _load_words(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return [line.strip() for line in f if line.strip()]
-    except OSError:
-        return []
+_hinsei_report_cooldowns = {}  # 通報者のユーザーID -> 最後に通報した時刻
+_REPORT_RE = re.compile(r"「(.+?)」(?:って|と)言って(?:ました|た)", re.DOTALL)
 
 
-def _load_hinsei_words():
-    return _load_words(_HINSEI_WORDS_FILE)
+def _strip_quotes(text):
+    return re.sub(r"「.*?」", "", text, flags=re.DOTALL)
 
 
-def _load_praise_words():
-    return _load_words(_PRAISE_WORDS_FILE)
-
-
-def _load_hinsei():
-    try:
-        with open(_HINSEI_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_hinsei(data):
-    with open(_HINSEI_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def _hinsei_key(guild_id, user_id):
-    return f"{guild_id or 0}:{user_id}"
-
-
-def _get_hinsei(data, guild_id, user_id):
-    return data.get(_hinsei_key(guild_id, user_id), 100)
-
-
-
-async def _hinsei_punish(message):
-    # 品性値0: 10秒の発言禁止（タイムアウト）にして、その後10に回復する
-    member = message.author
+async def _hinsei_punish_member(member, channel, guild_id):
+    # 通報で品性値0になった人用: 10秒発言禁止、その後10に回復
     try:
         until = discord.utils.utcnow() + _datetime.timedelta(seconds=10)
         await member.timeout(until, reason="品性値が0になったため")
-        await message.channel.send(
+        await channel.send(
             f"{member.display_name}は品性値が0になったため、10秒間発言禁止")
     except Exception:
-        await message.channel.send(
+        await channel.send(
             f"{member.display_name}の品性値は0（発言禁止は権限不足で実行できず）")
     await asyncio.sleep(10)
     data = _load_hinsei()
-    guild_id = message.guild.id if message.guild else None
     key = _hinsei_key(guild_id, member.id)
     if data.get(key, 100) == 0:
         data[key] = 10
         _save_hinsei(data)
-        await message.channel.send(f"{member.display_name}の品性値が10に回復")
+        await channel.send(f"{member.display_name}の品性値が10に回復")
+
+
+async def _handle_report(message):
+    # 「@相手が「言葉」って言ってました」形式なら処理してTrueを返す
+    m = _REPORT_RE.search(message.content)
+    if not m or not message.mentions:
+        return False
+    target = message.mentions[0]
+    quoted = m.group(1)
+    if target.bot or target.id == message.author.id:
+        return True
+    insults = [w for w in _load_hinsei_words() if w in quoted]
+    praises = [w for w in _load_praise_words() if w in quoted]
+    if not insults and not praises:
+        await message.channel.send(
+            f"「{quoted}」の中に暴言も褒め言葉もないので判定できない")
+        return True
+
+    import time
+    now = time.time()
+    last = _hinsei_report_cooldowns.get(message.author.id, 0)
+    if now - last < 60:
+        await message.channel.send(
+            f"通報は60秒に1回まで（あと{int(60 - (now - last))}秒）")
+        return True
+    _hinsei_report_cooldowns[message.author.id] = now
+
+    data = _load_hinsei()
+    guild_id = message.guild.id if message.guild else None
+    before = _get_hinsei(data, guild_id, target.id)
+    if insults:  # 暴言優先
+        after = max(0, before - 5)
+        data[_hinsei_key(guild_id, target.id)] = after
+        _save_hinsei(data)
+        words = "、".join(f"”{w}”" for w in insults)
+        await message.channel.send(
+            f"{target.display_name}が「{quoted}」って言ってました\n"
+            f"暴言を確認しました：{target.display_name}，{words}\n"
+            f"品性値が下がります　{before}→{after}")
+        if after == 0:
+            asyncio.create_task(
+                _hinsei_punish_member(target, message.channel, guild_id))
+    else:
+        if before >= 100:
+            await message.channel.send(
+                f"{target.display_name}が「{quoted}」って言ってました\n"
+                f"褒め言葉を確認しましたが、品性値はすでに最大の100")
+            return True
+        after = min(100, before + 5)
+        data[_hinsei_key(guild_id, target.id)] = after
+        _save_hinsei(data)
+        words = "、".join(f"”{w}”" for w in praises)
+        await message.channel.send(
+            f"{target.display_name}が「{quoted}」って言ってました\n"
+            f"褒め言葉を確認しました：{target.display_name}，{words}\n"
+            f"品性値が上がります　{before}→{after}")
+    return True
 
 
 @bot2.event
@@ -1569,56 +1596,53 @@ async def on_message(message):
         await bot2.process_commands(message)
         return
 
-    # 品性値チェック
-    words = _load_hinsei_words()
-    found = []
-    for word in words:
-        if word in message.content and word not in found:
-            found.append(word)
+    # 通報（「@相手が「言葉」って言ってました」）
+    if await _handle_report(message):
+        return
+
+    # 自分の発言の判定（「」の中身は除外）
+    text = _strip_quotes(message.content)
+    guild_id = message.guild.id if message.guild else None
+
+    found = [w for w in _load_hinsei_words() if w in text]
     if found:
         data = _load_hinsei()
-        guild_id = message.guild.id if message.guild else None
         before = _get_hinsei(data, guild_id, message.author.id)
         after = max(0, before - 5)
         data[_hinsei_key(guild_id, message.author.id)] = after
         _save_hinsei(data)
-        quoted = "，".join(f'"{word}"' for word in found)
+        quoted = "，".join(f'"{w}"' for w in found)
         await message.channel.send(
             f"暴言を確認しました：{message.author.display_name}，{quoted}\n"
             f"品性値が下がります　{before}→{after}")
         if after == 0:
             asyncio.create_task(_hinsei_punish(message))
 
-    # 褒め言葉チェック（既に100なら変化なし、メッセージもなし）
-    praise_found = []
-    for word in _load_praise_words():
-        if word in message.content and word not in praise_found:
-            praise_found.append(word)
+    praise_found = [w for w in _load_praise_words() if w in text]
     if praise_found:
         data = _load_hinsei()
-        guild_id = message.guild.id if message.guild else None
         before = _get_hinsei(data, guild_id, message.author.id)
         if before < 100:
             after = min(100, before + 5)
             data[_hinsei_key(guild_id, message.author.id)] = after
             _save_hinsei(data)
-            quoted = "，".join(f'"{word}"' for word in praise_found)
+            quoted = "，".join(f'"{w}"' for w in praise_found)
             await message.channel.send(
                 f"褒め言葉を確認しました：{message.author.display_name}，{quoted}\n"
                 f"品性値が上がります　{before}→{after}")
 
     # 「すぎ」反応
-    text = message.content
-    if "すぎ" in text:
-        before = text.split("すぎ")[0].strip()
-        if before:
-            await message.channel.send(f"お前{before}スギ")
-    elif "過ぎ" in text:
-        before = text.split("過ぎ")[0].strip()
-        if before:
-            await message.channel.send(f"お前{before}スギ")
+    if "すぎ" in message.content:
+        before_text = message.content.split("すぎ")[0].strip()
+        if before_text:
+            await message.channel.send(f"お前{before_text}スギ")
+    elif "過ぎ" in message.content:
+        before_text = message.content.split("過ぎ")[0].strip()
+        if before_text:
+            await message.channel.send(f"お前{before_text}スギ")
 
     await bot2.process_commands(message)
+
 
 
 @bot2.command(name="hinsei")
@@ -1724,6 +1748,41 @@ def _cancel_tasks(session):
     for task in session["tasks"]:
         task.cancel()
     session["tasks"] = []
+
+def _append_word(filename, word):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(word + "\n")
+
+
+@bot2.command(name="addinsult", aliases=["暴言追加"])
+async def add_insult_word(ctx, *, word: str = ""):
+    global _HINSEI_WORDS
+    word = word.strip()
+    if not word:
+        await ctx.send("使い方：!addinsult 言葉")
+        return
+    if word in _HINSEI_WORDS:
+        await ctx.send(f"「{word}」はもう暴言リストに入ってる")
+        return
+    _append_word("hinsei_words.txt", word)
+    _HINSEI_WORDS = _load_words("hinsei_words.txt", _HINSEI_WORDS)
+    await ctx.send(f"暴言リストに「{word}」を追加した")
+
+
+@bot2.command(name="addpraise", aliases=["褒め言葉追加"])
+async def add_praise_word(ctx, *, word: str = ""):
+    global _PRAISE_WORDS
+    word = word.strip()
+    if not word:
+        await ctx.send("使い方：!addpraise 言葉")
+        return
+    if word in _PRAISE_WORDS:
+        await ctx.send(f"「{word}」はもう褒め言葉リストに入ってる")
+        return
+    _append_word("praise_words.txt", word)
+    _PRAISE_WORDS = _load_words("praise_words.txt", _PRAISE_WORDS)
+    await ctx.send(f"褒め言葉リストに「{word}」を追加した")
 
 
 async def _cooldown_timer(channel, session):
