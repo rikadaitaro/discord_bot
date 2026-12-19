@@ -1614,16 +1614,16 @@ async def _handle_report(message):
         _save_hinsei(data)
         words = "、".join(f"”{w}”" for w in insults)
         await message.channel.send(
-            f"{target.display_name}が「{quoted}」って言ってました\n"
+            f"報告を受け付けました\n"
             f"暴言を確認しました：{target.display_name}，{words}\n"
-            f"品性値が下がります　{before}→{after}")
+            f"{target.display_name}の品性値が下がります　{before}→{after}")
         if after == 0:
             asyncio.create_task(
                 _hinsei_punish_member(target, message.channel, guild_id))
     else:
         if before >= 100:
             await message.channel.send(
-                f"{target.display_name}が「{quoted}」って言ってました\n"
+                f"報告を受け付けました\n"
                 f"褒め言葉を確認しましたが、品性値はすでに最大の100")
             return True
         after = min(100, before + 5)
@@ -1631,9 +1631,9 @@ async def _handle_report(message):
         _save_hinsei(data)
         words = "、".join(f"”{w}”" for w in praises)
         await message.channel.send(
-            f"{target.display_name}が「{quoted}」って言ってました\n"
+            f"報告を受け付けました\n"
             f"褒め言葉を確認しました：{target.display_name}，{words}\n"
-            f"品性値が上がります　{before}→{after}")
+            f"{target.display_name}の品性値が上がります　{before}→{after}")
     return True
 
 
