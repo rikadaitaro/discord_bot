@@ -1836,36 +1836,6 @@ def _append_word(filename, word):
         f.write(word + "\n")
 
 
-@bot2.command(name="addinsult", aliases=["暴言追加"])
-async def add_insult_word(ctx, *, word: str = ""):
-    global _HINSEI_WORDS
-    word = word.strip()
-    if not word:
-        await ctx.send("使い方：!addinsult 言葉")
-        return
-    if word in _HINSEI_WORDS:
-        await ctx.send(f"「{word}」はもう暴言リストに入ってる")
-        return
-    _append_word("hinsei_words.txt", word)
-    _HINSEI_WORDS = _load_words("hinsei_words.txt", _HINSEI_WORDS)
-    await ctx.send(f"暴言リストに「{word}」を追加した")
-
-
-@bot2.command(name="addpraise", aliases=["褒め言葉追加"])
-async def add_praise_word(ctx, *, word: str = ""):
-    global _PRAISE_WORDS
-    word = word.strip()
-    if not word:
-        await ctx.send("使い方：!addpraise 言葉")
-        return
-    if word in _PRAISE_WORDS:
-        await ctx.send(f"「{word}」はもう褒め言葉リストに入ってる")
-        return
-    _append_word("praise_words.txt", word)
-    _PRAISE_WORDS = _load_words("praise_words.txt", _PRAISE_WORDS)
-    await ctx.send(f"褒め言葉リストに「{word}」を追加した")
-
-
 async def _cooldown_timer(channel, session):
     # クールタイム終了を伝えて、「ハンターが特質を使った」ボタンを出す
     name, _unlock, cooldown = session["trait"]
